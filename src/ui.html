@@ -19,6 +19,7 @@ main{overflow:auto;padding:24px 28px}h1{font-size:22px;margin:0 0 14px;letter-sp
 #status{color:var(--soft);min-height:19px;margin:8px 0;overflow-wrap:anywhere}
 #picker p{font-weight:600;margin:0 0 8px}#qualities{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;font-variant-numeric:tabular-nums}
 #qualities button{display:grid;min-width:88px;text-align:left}small{color:var(--soft)}
+#preview{margin-bottom:10px;gap:12px}#thumb{width:128px;max-height:96px;object-fit:cover;border-radius:8px}#vmeta{display:block}
 .skel{width:88px;height:46px;border-radius:8px;background:var(--field);animation:p 1s ease-in-out infinite alternate}@keyframes p{to{opacity:.4}}
 @media(prefers-reduced-motion:reduce){.skel{animation:none}}
 .job{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:12px 0;border-bottom:1px solid var(--line)}
@@ -40,8 +41,8 @@ main{overflow:auto;padding:24px 28px}h1{font-size:22px;margin:0 0 14px;letter-sp
 <section id="home">
 <h1>Downloads</h1>
 <div class="row"><input id="url" aria-label="Video link" placeholder="Paste a YouTube, Instagram, TikTok or Facebook link"><button class="primary" id="go">Download</button></div>
-<div id="status" role="status"></div>
-<div id="picker"><p id="vtitle"></p><div id="qualities"></div></div>
+<div id="status" role="status"></div><button id="newer" hidden></button>
+<div id="picker"><div id="preview" class="row" hidden><img id="thumb" alt="" referrerpolicy="no-referrer"><div><p id="vtitle"></p><small id="vmeta"></small></div></div><div id="qualities"></div></div>
 <div id="jobs"></div>
 <div class="row foot"><button data-api="open">Open folder</button><button data-api="clear">Clear history</button></div>
 </section>
@@ -53,7 +54,7 @@ main{overflow:auto;padding:24px 28px}h1{font-size:22px;margin:0 0 14px;letter-sp
 <script>
 const $ = s => document.querySelector(s);
 const el = (tag, cls, text) => Object.assign(document.createElement(tag), { className: cls || '', textContent: text || '' });
-const FIELDS = [['folder','Save to'],['container','Video file type',['mp4','mkv']],['afmt','Audio format',['mp3','m4a','opus','flac']],
+const FIELDS = [['folder','Save to'],['quality','Default quality',['ask','best','2160','1440','1080','720','480','audio']],['container','Video file type',['mp4','mkv']],['afmt','Audio format',['mp3','m4a','opus','flac']],
 ['meta','Embed info (cover art on audio)'],['subs','Embed subtitles'],['langs','Subtitle languages'],['playlist','Download whole playlist'],
 ['sponsor','Cut sponsor segments'],['split','Split by chapters'],['clip','Clip only (1:00-2:30)'],['rate','Speed limit (2M)'],
 ['aria','Use aria2c (install first)'],['priv','Private mode (no history)'],['proxy','Proxy'],['browser','Sign in using browser',['','chrome','safari','firefox','brave','edge']],
@@ -65,8 +66,12 @@ const save = () => pywebview.api.save(S);
 async function tick() {
   const st = await pywebview.api.state();
   $('#status').textContent = st.status;
+  $('#newer').hidden = !st.newer; $('#newer').textContent = `Version ${st.newer} is available`;
   if (changed('q', [st.busy, st.url, st.qualities])) {
-    $('#vtitle').textContent = st.qualities.length ? st.title : '';
+    $('#vtitle').textContent = st.title;
+    $('#preview').hidden = !st.qualities.length; $('#thumb').hidden = !st.thumb;
+    if (st.thumb) $('#thumb').src = st.thumb;
+    $('#vmeta').textContent = [st.channel, st.length].filter(Boolean).join(', ');
     $('#qualities').replaceChildren(...st.busy ? [1,2,3,4,5].map(() => el('span', 'skel')) :
       st.qualities.length ? st.qualities.map(q => {
         const b = el('button', '', label(q)); b.append(el('small', '', (st.sizes || {})[q])); b.onclick = () => pywebview.api.start(q); return b; }) : []);
@@ -80,7 +85,8 @@ async function tick() {
         const x = el('button', '', 'Cancel'), bar = el('div', 'bar'), fill = el('i');
         x.onclick = () => pywebview.api.cancel(j.id); fill.style.width = j.pct + '%'; bar.append(fill); row.append(x, bar);
       }
-      if (j.done && j.path) { const f = el('button', '', 'Show in Finder'); f.onclick = () => pywebview.api.reveal(j.id); row.append(f); }
+      if (j.done && j.ok && j.path) { const f = el('button', '', 'Show in Finder'); f.onclick = () => pywebview.api.reveal(j.id); row.append(f); }
+      if (j.done && !j.ok && j.url) { const r = el('button', '', 'Retry'); r.onclick = () => pywebview.api.retry(j.id); row.append(r); }
       return row;
     }));
     if (!st.jobs.length) {
@@ -107,6 +113,7 @@ window.addEventListener('pywebviewready', async () => { S = await pywebview.api.
 const go = () => pywebview.api.fetch($('#url').value);
 $('#go').onclick = go;
 $('#url').onkeydown = e => { if (e.key === 'Enter') go(); };
+$('#newer').onclick = () => pywebview.api.releases();
 document.querySelectorAll('[data-api]').forEach(b => b.onclick = () => pywebview.api[b.dataset.api]());
 document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => document.querySelectorAll('[data-view]').forEach(o => {
   o.setAttribute('aria-current', o === b); $('#' + o.dataset.view).hidden = o !== b; }));

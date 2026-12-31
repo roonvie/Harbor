@@ -1,4 +1,4 @@
-import json, os, shlex, shutil, signal, subprocess, sys, threading, time
+import json, os, shlex, shutil, signal, subprocess, sys, threading, time, queue, re
 from pathlib import Path
 from urllib.parse import urlparse
 import webview
@@ -10,7 +10,7 @@ PY = str(VENV / "bin/python")
 CFG, SET, HIST = HOME / "engine.json", HOME / "settings.json", HOME / "downloads.json"
 os.environ["PATH"] = os.pathsep.join([str(VENV / "bin"), "/opt/homebrew/bin", "/usr/local/bin", os.environ.get("PATH", "")])
 os.environ["PYTHONUTF8"] = "1"
-DEFAULTS = {"meta": True, "subs": False, "playlist": False, "sponsor": False, "split": False, "aria": False, "priv": False,
+DEFAULTS = {"meta": True, "subs": False, "quality": "ask", "playlist": False, "sponsor": False, "split": False, "aria": False, "priv": False,
             "folder": str(Path.home() / "Downloads/Harbor"), "afmt": "mp3", "container": "mp4", "langs": "en", "clip": "",
             "rate": "", "proxy": "", "browser": "", "cookies": "",
             "template": "%(title).150B [%(id)s] %(resolution)s.%(ext)s", "extra": ""}
@@ -90,7 +90,7 @@ def command(url, q, s):
     return a + shlex.split(s["extra"]) + ["--", url]
 
 HERE = Path(__file__).parent
-state = {"status": "", "busy": False, "url": "", "title": "", "qualities": [], "jobs": load(HIST, [])}
+state = {"newer": "", "status": "", "busy": False, "url": "", "title": "", "qualities": [], "jobs": load(HIST, [])}
 
 def settings():
     s = {**DEFAULTS, "templates": {}, **load(SET, {})}
@@ -127,7 +127,7 @@ def social(url):
     return any(host == d or host.endswith("." + d) for d in ("instagram.com", "facebook.com", "fb.watch", "tiktok.com"))
 
 def only_all(url, note=""):
-    state.update(url=url, title=url, qualities=["all"], bytes={}, sizes={}, status=note, busy=False)
+    state.update(url=url, title=url, qualities=["all"], thumb="", channel="", length="", bytes={}, sizes={}, status=note, busy=False)
 
 def gallery_command(url, s):
     a = [PY, "-m", "gallery_dl", "--config-ignore", "-o", "audio=false", "-D", os.path.expanduser(s["folder"])]
@@ -153,7 +153,7 @@ def run_gallery(j, args, private):
     except Exception as e:
         last.append(str(e))
     procs.pop(j["id"], None)
-    result = f"Saved, {total()}, files: {len(files)}" if ok else "Cancelled" if j["id"] in cancelled else " ".join(last)[-300:] or "Nothing found. You may need to sign in."
+    result = f"Saved, {total()}, files: {len(files)}" if ok else "Cancelled" if j["id"] in cancelled else (plain(" ".join(last)) if last else "Nothing found. You may need to sign in.")
     j.update(done=True, ok=ok, pct=100, path=files[-1] if files else "", status=result)
     if not private:
         HIST.write_text(json.dumps([x for x in state["jobs"] if x["done"] and not x["private"]][:50]))
@@ -170,13 +170,14 @@ def read_qualities(url):
         found = {min(f.get("width") or f["height"], f["height"]) for f in info.get("formats", [])
                  if f.get("height") and f.get("vcodec") != "none"}
         sizes = estimate(info, sorted(found, reverse=True))
-        state.update(bytes=sizes, sizes={k: "~" + mb(v) for k, v in sizes.items() if v}, url=url, title=info.get("title") or url,
+        n = int(info.get("duration") or 0)
+        state.update(thumb=info.get("thumbnail") or "", channel=info.get("uploader") or info.get("channel") or "", length=f"{n // 60}:{n % 60:02}" if n else "", bytes=sizes, sizes={k: "~" + mb(v) for k, v in sizes.items() if v}, url=url, title=info.get("title") or url,
                      qualities=["best", *(sorted(found, reverse=True) or ([] if social(url) else [2160, 1440, 1080, 720, 480, 360])), "audio"] + (["all"] if social(url) else []), status="")
     except Exception as e:
         if social(url):
             only_all(url, "No video found here. Try Photos and videos.")
         else:
-            say(str(e))
+            say(plain(str(e)))
     finally:
         state["busy"] = False
 
@@ -209,7 +210,7 @@ def run_job(j, args, private, expect):
     files = [f for f in log.read_text().splitlines() if os.path.exists(f)] if log.exists() else []
     size = sum(os.path.getsize(f) for f in files)
     shutil.rmtree(tmp, ignore_errors=True)
-    j.update(done=True, ok=ok, path=files[-1] if files else "", status=(f"Saved, {mb(size)}" if size else "Saved") if ok else "Cancelled" if j["id"] in cancelled else " ".join(errors)[-300:])
+    j.update(done=True, ok=ok, path=files[-1] if files else "", status=(f"Saved, {mb(size)}" if size else "Saved") if ok else "Cancelled" if j["id"] in cancelled else plain(" ".join(errors)))
     if not private:
         HIST.write_text(json.dumps([x for x in state["jobs"] if x["done"] and not x["private"]][:50]))
 
@@ -220,8 +221,64 @@ def stop_all():
         except OSError:
             pass
 
+REPO, VERSION = "roonvie/Harbor", "1.2"
+pending = queue.Queue()
+HINTS = [("resolve|timed out|connection (reset|refused)", "No internet, or the site did not answer."),
+         ("sign in|log ?in|cookies|private|rate.limit", "This needs you to be signed in. In Settings, pick your browser."),
+         ("unsupported url", "This link is not supported."),
+         ("geo.?restrict|your country", "This video is blocked in your country."),
+         ("404|unavailable|removed|does not exist", "This video is gone, or the link is wrong."),
+         ("no space", "Your disk is full."),
+         ("403", "The site refused. Press Update engine in Settings, then Retry.")]
+
+def plain(text):
+    return next((m for p, m in HINTS if re.search(p, text, re.I)), "Download failed: " + text[-160:])
+
+def enqueue(url, title, q, expect=0):
+    s = settings()
+    try:
+        args = gallery_command(url, s) if q == "all" else command(url, q, s)
+    except ValueError as e:
+        return say(f"Check your custom options: {e}")
+    j = {"id": str(time.time_ns()), "url": url, "title": title, "quality": q, "pct": 0,
+         "status": "Waiting", "done": False, "ok": False, "private": s["priv"]}
+    state["jobs"].insert(0, j)
+    pending.put((j, args, expect))
+
+def worker():
+    while True:
+        j, args, expect = pending.get()
+        if j["id"] in cancelled:
+            continue
+        j["status"] = "Starting"
+        try:
+            run_gallery(j, args, j["private"]) if j["quality"] == "all" else run_job(j, args, j["private"], expect)
+            if j["id"] not in cancelled:
+                subprocess.run(["osascript", "-e", "on run a", "-e", 'display notification (item 1 of a) with title "Harbor"', "-e", "end run",
+                                ("Saved: " if j["ok"] else "Failed: ") + j["title"][:100]], capture_output=True)
+        except Exception as e:
+            if not j["done"]:
+                j.update(done=True, status=plain(str(e)))
+
+def read(url):
+    auto = settings()["quality"]
+    read_qualities(url)
+    if auto != "ask" and state["qualities"] and state["url"] == url:
+        enqueue(url, state["title"], "all" if state["qualities"] == ["all"] else auto)
+        state["qualities"] = []
+
+def check_update():
+    try:
+        out = subprocess.run(["curl", "-sL", "--max-time", "10", f"https://api.github.com/repos/{REPO}/releases/latest"], capture_output=True, text=True).stdout
+        tag = json.loads(out)["tag_name"].lstrip("v")
+        if [int(x) for x in tag.split(".")] > [int(x) for x in VERSION.split(".")]:
+            state["newer"] = tag
+    except Exception:
+        pass
+
 class Api:
     def state(self):
+        window.confirm_close = any(not j["done"] for j in state["jobs"])
         return state
 
     def settings(self):
@@ -231,7 +288,8 @@ class Api:
         SET.write_text(json.dumps(s))
 
     def fetch(self, url):
-        url = (url or subprocess.run(["pbpaste"], capture_output=True, text=True).stdout).strip()
+        links = re.findall(r"https?://(?:(?!https?://)[^\s,])+", url or subprocess.run(["pbpaste"], capture_output=True, text=True).stdout)
+        url = links[0] if links else ""
         if not url.startswith(("http://", "https://")):
             say("Copy a video link first, then press Download.")
         elif "facebook.com/stories" in url:
@@ -240,27 +298,37 @@ class Api:
             say("Instagram stories need your login. In Settings, pick the browser you are signed in with.")
         elif not ffmpeg_ok() or load(CFG, {}).get("v") != 2:
             say("Video tools are not ready. Wait a minute, or press Update engine in Settings.")
+        elif len(links) > 1:
+            q = settings()["quality"]
+            for u in links:
+                if "facebook.com/stories" not in u:
+                    enqueue(u, u, "all" if social(u) and ("/stories" in u or "/photo" in u) else "best" if q == "ask" else q)
+            say(f"Added {len(links)} links to the queue.")
         else:
             state.update(busy=True, qualities=[], status="")
-            bg(read_qualities, url)
+            bg(read, url)
 
     def start(self, q):
         s = settings()
-        try:
-            args = gallery_command(state["url"], s) if q == "all" else command(state["url"], q, s)
-        except ValueError as e:
-            return say(f"Check your custom options: {e}")
-        j = {"id": str(time.time_ns()), "title": state["title"], "quality": q, "pct": 0,
-             "status": "Starting", "done": False, "ok": False, "private": s["priv"]}
-        state["jobs"].insert(0, j)
-        state["qualities"] = []
         expect = 0 if s["playlist"] or s["clip"] else state.get("bytes", {}).get(str(q), 0)
-        bg(run_gallery, j, args, s["priv"]) if q == "all" else bg(run_job, j, args, s["priv"], expect)
+        enqueue(state["url"], state["title"], q, expect)
+        state["qualities"] = []
+
+    def retry(self, i):
+        for j in [j for j in state["jobs"] if j["id"] == i and j["done"]]:
+            state["jobs"].remove(j)
+            enqueue(j["url"], j["title"], j["quality"])
 
     def cancel(self, i):
+        cancelled.add(i)
         if i in procs:
-            cancelled.add(i)
             os.killpg(procs[i].pid, signal.SIGTERM)
+        for j in state["jobs"]:
+            if j["id"] == i and j["status"] == "Waiting":
+                j.update(done=True, status="Cancelled")
+
+    def releases(self):
+        subprocess.Popen(["open", f"https://github.com/{REPO}/releases/latest"])
 
     def clear(self):
         state["jobs"] = [j for j in state["jobs"] if not j["done"]]
@@ -290,9 +358,11 @@ try:
 except Exception:
     pass
 window = webview.create_window("Harbor", str(HERE / "ui.html"), js_api=Api(), width=840, height=620, min_size=(640, 480))
-window.events.closing += stop_all
+window.events.closed += stop_all
 shutil.rmtree(HOME / "tmp", ignore_errors=True)
 if not ffmpeg_ok() or load(CFG, {}).get("v") != 2 or time.time() - CFG.stat().st_mtime > 7 * 86400:
     bg(setup)
-webview.start()
+bg(worker)
+bg(check_update)
+webview.start(localization={"global.quitConfirmation": "A download is still running. Quit anyway?"})
 stop_all()
