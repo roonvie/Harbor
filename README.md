@@ -14,6 +14,10 @@ A video and audio downloader for macOS, built on [yt-dlp](https://github.com/yt-
 
 Files are saved to `Downloads/Harbor`.
 
+## Social media
+
+Instagram posts, reels, stories and highlights; TikTok videos, photo posts and stories; Facebook videos, reels and photos. Some need you to be signed in (Settings). Facebook stories are not supported.
+
 ## Install
 
 You need Python 3.10 or newer.

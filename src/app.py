@@ -1,5 +1,6 @@
 import json, os, shlex, shutil, signal, subprocess, sys, threading, time
 from pathlib import Path
+from urllib.parse import urlparse
 import webview
 
 HOME = Path.home() / "Library/Application Support/Harbor"
@@ -44,9 +45,9 @@ def setup():  # first run and weekly engine update
         say("Setting up the download engine. The first time takes a few minutes…")
         if not Path(PY).exists():
             step([sys.executable, "-m", "venv", str(VENV)])
-        step([PY, "-m", "pip", "install", "-U", "yt-dlp[default]", "deno", "static-ffmpeg"])
+        step([PY, "-m", "pip", "install", "-U", "yt-dlp[default,curl-cffi]", "gallery-dl", "deno", "static-ffmpeg"])
         out = step([PY, "-c", "from static_ffmpeg import run;print('FFMPEG=' + run.get_or_fetch_platform_executables_else_raise()[0])"])
-        CFG.write_text(json.dumps({"ffmpeg": str(Path(next(l[7:] for l in out.splitlines() if l.startswith("FFMPEG="))).parent)}))
+        CFG.write_text(json.dumps({"v": 2, "ffmpeg": str(Path(next(l[7:] for l in out.splitlines() if l.startswith("FFMPEG="))).parent)}))
         if not ffmpeg_ok():
             raise RuntimeError("ffmpeg does not run on this Mac")
         say("Ready")
@@ -121,7 +122,45 @@ def estimate(info, heights):
         out["best"] = out[str(heights[0])]
     return out
 
+def social(url):
+    host = urlparse(url).hostname or ""
+    return any(host == d or host.endswith("." + d) for d in ("instagram.com", "facebook.com", "fb.watch", "tiktok.com"))
+
+def only_all(url, note=""):
+    state.update(url=url, title=url, qualities=["all"], bytes={}, sizes={}, status=note, busy=False)
+
+def gallery_command(url, s):
+    a = [PY, "-m", "gallery_dl", "--config-ignore", "-o", "audio=false", "-D", os.path.expanduser(s["folder"])]
+    for key, flag in (("cookies", "--cookies"), ("browser", "--cookies-from-browser"), ("proxy", "--proxy"), ("rate", "--limit-rate")):
+        if s[key]:
+            a += [flag, s[key]]
+    return a + ["--", url]
+
+def run_gallery(j, args, private):
+    files, last, ok = [], [], False
+    total = lambda: mb(sum(map(os.path.getsize, files)))
+    try:
+        os.environ["PATH"] = load(CFG, {}).get("ffmpeg", "") + os.pathsep + os.environ["PATH"]
+        p = procs[j["id"]] = popen(args)
+        for line in p.stdout:
+            path = line.strip().removeprefix("# ")
+            if os.path.isfile(path):
+                files.append(path)
+                j["status"] = f"Files: {len(files)}, {total()}"
+            elif path:
+                last = (last + [path])[-6:]
+        ok = p.wait() == 0 and bool(files)
+    except Exception as e:
+        last.append(str(e))
+    procs.pop(j["id"], None)
+    result = f"Saved, {total()}, files: {len(files)}" if ok else "Cancelled" if j["id"] in cancelled else " ".join(last)[-300:] or "Nothing found. You may need to sign in."
+    j.update(done=True, ok=ok, pct=100, path=files[-1] if files else "", status=result)
+    if not private:
+        HIST.write_text(json.dumps([x for x in state["jobs"] if x["done"] and not x["private"]][:50]))
+
 def read_qualities(url):
+    if social(url) and ("/stories" in url or "/photo" in url):
+        return only_all(url)
     try:
         p = popen(base(settings()) + ["-J", "--flat-playlist", "--no-playlist", "--", url], subprocess.PIPE)
         out, err = p.communicate()
@@ -132,9 +171,12 @@ def read_qualities(url):
                  if f.get("height") and f.get("vcodec") != "none"}
         sizes = estimate(info, sorted(found, reverse=True))
         state.update(bytes=sizes, sizes={k: "~" + mb(v) for k, v in sizes.items() if v}, url=url, title=info.get("title") or url,
-                     qualities=sorted(found, reverse=True) or [2160, 1440, 1080, 720, 480, 360], status="")
+                     qualities=["best", *(sorted(found, reverse=True) or ([] if social(url) else [2160, 1440, 1080, 720, 480, 360])), "audio"] + (["all"] if social(url) else []), status="")
     except Exception as e:
-        say(str(e))
+        if social(url):
+            only_all(url, "No video found here. Try Photos and videos.")
+        else:
+            say(str(e))
     finally:
         state["busy"] = False
 
@@ -192,7 +234,11 @@ class Api:
         url = (url or subprocess.run(["pbpaste"], capture_output=True, text=True).stdout).strip()
         if not url.startswith(("http://", "https://")):
             say("Copy a video link first, then press Download.")
-        elif not ffmpeg_ok():
+        elif "facebook.com/stories" in url:
+            say("Facebook stories can't be downloaded. Videos, reels and photos work.")
+        elif "instagram.com/stories" in url and not (settings()["browser"] or settings()["cookies"]):
+            say("Instagram stories need your login. In Settings, pick the browser you are signed in with.")
+        elif not ffmpeg_ok() or load(CFG, {}).get("v") != 2:
             say("Video tools are not ready. Wait a minute, or press Update engine in Settings.")
         else:
             state.update(busy=True, qualities=[], status="")
@@ -201,7 +247,7 @@ class Api:
     def start(self, q):
         s = settings()
         try:
-            args = command(state["url"], q, s)
+            args = gallery_command(state["url"], s) if q == "all" else command(state["url"], q, s)
         except ValueError as e:
             return say(f"Check your custom options: {e}")
         j = {"id": str(time.time_ns()), "title": state["title"], "quality": q, "pct": 0,
@@ -209,7 +255,7 @@ class Api:
         state["jobs"].insert(0, j)
         state["qualities"] = []
         expect = 0 if s["playlist"] or s["clip"] else state.get("bytes", {}).get(str(q), 0)
-        bg(run_job, j, args, s["priv"], expect)
+        bg(run_gallery, j, args, s["priv"]) if q == "all" else bg(run_job, j, args, s["priv"], expect)
 
     def cancel(self, i):
         if i in procs:
@@ -246,7 +292,7 @@ except Exception:
 window = webview.create_window("Harbor", str(HERE / "ui.html"), js_api=Api(), width=840, height=620, min_size=(640, 480))
 window.events.closing += stop_all
 shutil.rmtree(HOME / "tmp", ignore_errors=True)
-if not ffmpeg_ok() or time.time() - CFG.stat().st_mtime > 7 * 86400:
+if not ffmpeg_ok() or load(CFG, {}).get("v") != 2 or time.time() - CFG.stat().st_mtime > 7 * 86400:
     bg(setup)
 webview.start()
 stop_all()

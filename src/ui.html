@@ -39,7 +39,7 @@ main{overflow:auto;padding:24px 28px}h1{font-size:22px;margin:0 0 14px;letter-sp
 <main>
 <section id="home">
 <h1>Downloads</h1>
-<div class="row"><input id="url" aria-label="Video link" placeholder="Paste a video or playlist link"><button class="primary" id="go">Download</button></div>
+<div class="row"><input id="url" aria-label="Video link" placeholder="Paste a YouTube, Instagram, TikTok or Facebook link"><button class="primary" id="go">Download</button></div>
 <div id="status" role="status"></div>
 <div id="picker"><p id="vtitle"></p><div id="qualities"></div></div>
 <div id="jobs"></div>
@@ -56,11 +56,11 @@ const el = (tag, cls, text) => Object.assign(document.createElement(tag), { clas
 const FIELDS = [['folder','Save to'],['container','Video file type',['mp4','mkv']],['afmt','Audio format',['mp3','m4a','opus','flac']],
 ['meta','Embed info (cover art on audio)'],['subs','Embed subtitles'],['langs','Subtitle languages'],['playlist','Download whole playlist'],
 ['sponsor','Cut sponsor segments'],['split','Split by chapters'],['clip','Clip only (1:00-2:30)'],['rate','Speed limit (2M)'],
-['aria','Use aria2c (install first)'],['priv','Private mode (no history)'],['proxy','Proxy'],['browser','Cookies from browser'],
+['aria','Use aria2c (install first)'],['priv','Private mode (no history)'],['proxy','Proxy'],['browser','Sign in using browser',['','chrome','safari','firefox','brave','edge']],
 ['cookies','Cookies file'],['template','Filename'],['extra','Custom yt-dlp options']];
 let S, seen = {};
 const changed = (k, v) => seen[k] !== (seen[k] = JSON.stringify(v));
-const label = q => q === 'best' ? 'Best' : q === 'audio' ? 'Audio only' : q + 'p';
+const label = q => q === 'best' ? 'Best' : q === 'audio' ? 'Audio only' : q === 'all' ? 'Photos and videos' : q + 'p';
 const save = () => pywebview.api.save(S);
 async function tick() {
   const st = await pywebview.api.state();
@@ -68,7 +68,7 @@ async function tick() {
   if (changed('q', [st.busy, st.url, st.qualities])) {
     $('#vtitle').textContent = st.qualities.length ? st.title : '';
     $('#qualities').replaceChildren(...st.busy ? [1,2,3,4,5].map(() => el('span', 'skel')) :
-      st.qualities.length ? ['best', ...st.qualities, 'audio'].map(q => {
+      st.qualities.length ? st.qualities.map(q => {
         const b = el('button', '', label(q)); b.append(el('small', '', (st.sizes || {})[q])); b.onclick = () => pywebview.api.start(q); return b; }) : []);
   }
   if (changed('j', st.jobs)) {
@@ -95,7 +95,7 @@ function form() {
   $('#form').replaceChildren(...FIELDS.map(([k, text, opts]) => {
     const check = typeof S[k] === 'boolean', row = el('label', check ? 'check' : '');
     const input = el(opts ? 'select' : k === 'extra' ? 'textarea' : 'input');
-    if (opts) input.append(...opts.map(o => new Option(o)));
+    if (opts) input.append(...opts.map(o => new Option(o || 'none', o)));
     if (check) { input.type = 'checkbox'; input.checked = S[k]; row.append(input, text); }
     else { input.value = S[k]; row.append(el('span', '', text), input); }
     input.oninput = () => { S[k] = check ? input.checked : input.value; save(); };
