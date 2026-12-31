@@ -2,7 +2,7 @@
 
 # Harbor
 
-A video and audio downloader for macOS, built on [yt-dlp](https://github.com/yt-dlp/yt-dlp) and inspired by the features of [Seal](https://github.com/JunkFood02/Seal).
+A video and audio downloader for macOS, built on [yt-dlp](https://github.com/yt-dlp/yt-dlp).
 
 ## Features
 
